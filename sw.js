@@ -49,7 +49,10 @@ self.addEventListener('fetch', (e) => {
           caches.open(CACHE).then((c) => c.put(req, copy));
         }
         return resp;
-      }).catch(() => hit);
+      }).catch(() =>
+        // 不能直接返回 hit：没命中时它是 undefined，respondWith(undefined) 会抛错
+        hit || new Response('offline and not cached', { status: 504, statusText: 'Offline' })
+      );
     })
   );
 });

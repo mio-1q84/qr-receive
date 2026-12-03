@@ -54,6 +54,7 @@
   .tag{font-size:10px;padding:1px 7px;border-radius:999px;background:rgba(139,148,158,.16);
     color:var(--dim);border:1px solid rgba(139,148,158,.3);white-space:nowrap;flex:none}
   .tag.fast{background:rgba(63,185,80,.16);color:var(--accent);border-color:rgba(63,185,80,.35)}
+  .tag.slow{background:rgba(210,153,34,.16);color:var(--warn);border-color:rgba(210,153,34,.35)}
   .dot.live{background:var(--accent);animation:pulse 1.4s infinite}
   @keyframes pulse{50%{opacity:.35}}
 
@@ -92,6 +93,9 @@
   .check.na{background:rgba(139,148,158,.14);color:var(--dim);border:1px solid rgba(139,148,158,.3)}
   .err{color:var(--danger);font-size:12.5px;line-height:1.7;margin:12px 0 0;text-align:left}
   code{background:rgba(255,255,255,.08);padding:1px 5px;border-radius:4px;font-size:12px}
+  .gate-dec{font-size:12px;color:var(--dim);margin:14px 0 0}
+  .gate-dec b{color:var(--accent)}
+  .gate-dec.slow b{color:var(--warn)}
   .tips{text-align:left;font-size:12px;color:var(--dim);line-height:1.9;margin:14px 0 0}
 </style>
 </head>
@@ -104,7 +108,7 @@
     <div class="title">
       <span class="dot" id="dot"></span>
       <b id="hudName">等待二维码…</b>
-      <span class="tag" id="decoderTag">jsQR</span>
+      <span class="tag" id="decoderTag">加载中…</span>
     </div>
     <div class="bar"><i id="barFill"></i></div>
     <div class="meta">
@@ -132,6 +136,7 @@
     <h2>扫描二维码</h2>
     <p>对准电脑屏幕上的二维码动画。<br>不需要网络，也不需要和电脑连同一个 WiFi。</p>
     <button class="primary" id="startBtn" style="width:100%">开始扫描</button>
+    <p class="gate-dec" id="gateDecoder">解码器：加载中…</p>
     <p class="tips" id="gateTip"></p>
   </div>
 </div>
@@ -11241,29 +11246,77 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
   /* 与 receiver.html 同目录放 zxing-reader.js + zxing_reader.wasm 即可启用；
    * 缺文件时静默退回 jsQR，功能不受影响，只是慢 5~10 倍。 */
   var zxingReady = false;
+  var zxingTried = 0;
 
+  function setTag(cls, text, title) {
+    var el = $('decoderTag');
+    el.className = 'tag ' + cls;
+    el.textContent = text;
+    el.title = title || '';
+
+    // 启动页也要能看到状态：HUD 被启动页挡住，只在扫描时可见
+    var g = $('gateDecoder');
+    if (g) {
+      g.className = 'gate-dec' + (cls === 'slow' ? ' slow' : '');
+      g.innerHTML = '解码器：<b>' + text + '</b>' +
+        (cls === 'slow' ? '<br><span style="font-size:11px">功能正常，只是慢 5~10 倍</span>' : '');
+      g.title = title || '';
+    }
+  }
+
+  /* 加载状态必须自解释：
+   * 早期版本加载期间标签就写着 jsQR，用户看到会以为"最终用的是 jsQR"；
+   * 失败时更是一片沉默，完全不知道加速包没生效。 */
   function loadZXing() {
+    zxingTried++;
+    if (zxingTried === 1) setTag('', '加载中…', '正在加载 zxing-wasm 加速包');
+
     return new Promise(function (resolve) {
       var s = document.createElement('script');
       s.src = 'zxing-reader.js';
+
       s.onload = function () {
         var Z = window.ZXingWASM;
-        if (!Z || !Z.prepareZXingModule || !Z.getZXingModule) return resolve(false);
-        // v3 的 prepareZXingModule 返回 undefined，要再 await getZXingModule() 才算初始化完成
-        Z.prepareZXingModule({ overrides: { locateFile: function () { return 'zxing_reader.wasm'; } } });
-        Z.getZXingModule().then(function () { resolve(true); }).catch(function () { resolve(false); });
+        if (!Z || !Z.prepareZXingModule || !Z.getZXingModule) {
+          return resolve({ ok: false, why: 'zxing-reader.js 版本不对（缺少 prepareZXingModule）' });
+        }
+        // v3 的 prepareZXingModule 返回 undefined，要 await getZXingModule() 才算初始化完成
+        try {
+          Z.prepareZXingModule({ overrides: { locateFile: function () { return 'zxing_reader.wasm'; } } });
+        } catch (e) {
+          return resolve({ ok: false, why: 'prepareZXingModule 抛错：' + e });
+        }
+        Z.getZXingModule()
+          .then(function () { resolve({ ok: true }); })
+          .catch(function (e) { resolve({ ok: false, why: 'wasm 初始化失败：' + (e && e.message ? e.message : e) }); });
       };
-      s.onerror = function () { resolve(false); };
+
+      s.onerror = function () {
+        resolve({ ok: false, why: 'zxing-reader.js 取不到（404 或网络中断）' });
+      };
       document.head.appendChild(s);
-    }).then(function (ok) {
-      zxingReady = ok;
-      if (ok) {
+    }).then(function (r) {
+      if (r.ok) {
+        zxingReady = true;
         maxDim = Math.max(maxDim, 1000);   // 解码变快了，直接用更高分辨率换命中率
-        $('decoderTag').textContent = 'zxing-wasm';
-        $('decoderTag').className = 'tag fast';
+        setTag('fast', 'zxing-wasm', 'WASM 解码器已启用，比内置 jsQR 快 5~10 倍');
+        return true;
       }
-      return ok;
-    }).catch(function () { return false; });
+
+      console.warn('[接收端] 加速包未启用，退回内置 jsQR：' + r.why);
+      setTag('slow', 'jsQR·未加速', '加速包未加载：' + r.why + '\n功能不受影响，但解码慢 5~10 倍。');
+
+      // 网络抖动值得再试一次
+      if (zxingTried === 1) {
+        setTimeout(loadZXing, 4000);
+      } else {
+        setTag('slow', 'jsQR·未加速', '加速包加载失败：' + r.why);
+      }
+      return false;
+    }).catch(function (e) {
+      setTag('slow', 'jsQR·未加速', '加速包加载异常：' + e);
+      return false;
+    });
   }
 
   var maxDim = detector ? 1024 : 800;  // 自校准起点，见 govern()
